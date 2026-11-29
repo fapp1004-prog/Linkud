@@ -148,7 +148,7 @@ class ApiTest(unittest.TestCase):
         self.assertIn("immutable", headers["Cache-Control"])
         self.assertEqual(self.get("/assets/missing.js")[0], 404)
         self.assertEqual(self.get("/%2e%2e/secret.txt")[0], 404)
-        self.assertEqual(self.get("/classic")[0], 200)                 # 이전 화면은 계속 남김
+        self.assertNotIn("링커드 게이트웨이 대시보드".encode(), self.get("/classic")[2])  # 이전 화면은 빌드가 있으면 안 열림
 
     def test_legacy_html_when_no_build(self):
         shutil.rmtree(dashboard.DIST)

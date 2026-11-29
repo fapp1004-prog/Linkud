@@ -32,9 +32,8 @@ code,.ident{font-family:var(--mono)}
 .cmds a{color:var(--dim);text-decoration:none;padding:0 6px;border-radius:3px}
 .cmds a:hover{color:var(--text)}
 .cmds a[aria-current='page']{background:var(--accent);color:var(--bg);font-weight:700}
-.cmds .cmd-quiet{color:var(--faint);margin-left:auto}
-.cmds .logout{margin:0;display:inline}
-.cmds .cmd-btn{font:inherit;background:none;border:0;padding:0 0 0 14px;color:var(--faint);cursor:pointer}
+.cmds .logout{margin:0 0 0 auto;display:inline}
+.cmds .cmd-btn{font:inherit;background:none;border:0;padding:0;color:var(--faint);cursor:pointer}
 .cmds .cmd-btn:hover,.cmds .cmd-btn:focus-visible{color:var(--block)}
 .main{flex:1;min-width:0;padding-bottom:32px}
 .prompt{position:sticky;bottom:0;display:flex;justify-content:space-between;gap:16px;padding:10px 2px 14px;border-top:1px solid var(--line);background:var(--bg);font-size:14px}

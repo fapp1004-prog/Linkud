@@ -52,9 +52,6 @@ export default function App() {
               <span className="sr-only"> {n.label}</span>
             </a>
           ))}
-          <a className="cmd-quiet" href="/classic">
-            /classic
-          </a>
           <form className="logout" method="post" action="/logout">
             <button type="submit" className="cmd-btn">/logout</button>
           </form>

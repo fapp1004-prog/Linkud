@@ -27,7 +27,7 @@ from gateway.cache import TrustStore, Verdict
 
 HOST = os.environ.get("LINKUD_DASHBOARD_HOST", "127.0.0.1")   # 배포 때만 컨테이너 안에서 0.0.0.0 (앞단 Caddy가 인증·HTTPS)
 PORT = int(os.environ.get("LINKUD_DASHBOARD_PORT", "8000"))
-# React 빌드 결과. 있으면 화면은 React가 그리고, 없으면 아래의 기존 HTML 화면을 쓴다 (/classic에는 항상 남김).
+# React 빌드 결과. 있으면 화면은 React가 그리고, 없으면 아래의 기존 HTML 화면을 쓴다 (빌드가 있으면 기존 화면은 열지 않음).
 DIST = Path(os.environ.get("LINKUD_FRONTEND_DIST", paths.REPO_ROOT / "frontend" / "dist"))
 SPA_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
            "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -261,11 +261,11 @@ class Handler(BaseHTTPRequestHandler):
             body, name = dashboard_dev.csv_export(q)
             return self._send(200, body, "text/csv; charset=utf-8",
                               {"Content-Disposition": f'attachment; filename="{name}"'})
-        # 기존 HTML 화면 — /classic 에는 항상, React 빌드가 없으면 / 와 /dev 에도
+        # 기존 HTML 화면 — React 빌드가 없을 때만 / 와 /dev 에
         has_spa = (DIST / "index.html").is_file()
-        if url.path == "/classic/dev" or (url.path == "/dev" and not has_spa):
+        if url.path == "/dev" and not has_spa:
             return self._send(200, dashboard_dev.render(q, CSS))
-        if url.path == "/classic" or (url.path == "/" and not has_spa):
+        if url.path == "/" and not has_spa:
             return self._send(200, render(self.store, q.get("ref", [""])[0].strip(), q.get("msg", [""])[0]))
         if not self._static(url.path):
             self._send(404, "not found", "text/plain; charset=utf-8")
@@ -314,8 +314,7 @@ class Handler(BaseHTTPRequestHandler):
             audit.write("approved", server_id=v.server, tool=v.tool, hash=v.hash, rowid=rowid, grade="approved",
                         signals=v.signals)
         from urllib.parse import quote
-        back = "/classic" if (DIST / "index.html").is_file() else "/"
-        self._send(303, "", headers={"Location": back + "?msg=" + quote(msg)})
+        self._send(303, "", headers={"Location": "/?msg=" + quote(msg)})
 
 
 def serve() -> None:
