@@ -113,5 +113,33 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(c.execute("SELECT file_fp FROM identity_baseline").fetchone(), ("f",))
 
 
+class ConcurrentInitTest(unittest.TestCase):
+    """프록시 여러 개가 같은 DB를 동시에 열어도 'database is locked'로 죽지 않아야 한다 (평가 러너 4병렬 실측 버그)."""
+
+    def test_init_waits_for_lock_instead_of_failing(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "t.db"
+            TrustStore(db)                                   # WAL 파일 생성
+            holder = sqlite3.connect(db, timeout=0, check_same_thread=False)
+            holder.execute("BEGIN EXCLUSIVE")                # 다른 프로세스가 잠근 상황
+            t = threading.Timer(0.4, holder.rollback)        # 0.4초 뒤에 풀림
+            t.start()
+            TrustStore(db)                                   # 잠금이 풀릴 때까지 기다렸다가 성공해야 한다
+            t.join()
+            holder.close()
+
+    def test_many_processes_open_fresh_db_at_once(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "fresh.db"
+            code = "import sys;from gateway.cache import TrustStore;TrustStore(sys.argv[1])"
+            procs = [subprocess.Popen([sys.executable, "-c", code, str(db)], stderr=subprocess.PIPE)
+                     for _ in range(8)]
+            errs = [p.communicate(timeout=60)[1].decode("utf-8", "replace") for p in procs]
+            self.assertEqual([p.returncode for p in procs], [0] * 8, "\n".join(errs))
+
+
 if __name__ == "__main__":
     unittest.main()

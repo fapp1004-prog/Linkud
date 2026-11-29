@@ -11,6 +11,7 @@ B의 LLM 결과는 B의 저장소(data/llm_cache.db)가 맡는다.
 import hashlib
 import json
 import sqlite3
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -133,9 +134,26 @@ class TrustStore:
     def __init__(self, db_file: Path | None = None):
         self.db_file = Path(db_file or paths.db_path())
         self.db_file.parent.mkdir(parents=True, exist_ok=True)
-        with self._conn() as c:
-            c.execute("PRAGMA journal_mode=WAL")  # 여러 프로세스가 동시에 읽고 쓰기
-            c.executescript(_SCHEMA)
+        self._init_db()
+
+    def _init_db(self, deadline_s: float = 10.0) -> None:
+        """WAL 전환·스키마 생성. 프록시 여러 개가 동시에 같은 파일을 열면 WAL 전환이 잠금에 부딪혀
+        'database is locked'로 바로 실패한다(평가 러너 4병렬에서 실측). WAL은 파일에 남으므로 이미 WAL이면
+        건너뛰고, 잠겨 있으면 잠깐 쉬었다 다시 시도한다. 끝내 안 되면 예외를 그대로 올린다(fail-closed)."""
+        end = time.monotonic() + deadline_s
+        wait = 0.05
+        while True:
+            try:
+                with self._conn() as c:
+                    if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                        c.execute("PRAGMA journal_mode=WAL")  # 여러 프로세스가 동시에 읽고 쓰기
+                    c.executescript(_SCHEMA)
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e).lower() or time.monotonic() + wait > end:
+                    raise
+                time.sleep(wait)
+                wait = min(wait * 2, 0.5)
 
     @contextmanager
     def _conn(self):
