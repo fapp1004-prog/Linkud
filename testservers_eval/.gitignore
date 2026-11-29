@@ -1,0 +1,8 @@
+# 코드(_build.py·_server_template.py·_run.py·_smoke.py·README.md)만 레포에 올린다.
+# 생성된 서버·정답 manifest·실행 결과는 평가 데이터 원문이 들어 있으므로 올리지 않는다 (결정안 ④).
+mcptox/
+aws/
+supplement/
+scenarios/
+manifest.jsonl
+runs/

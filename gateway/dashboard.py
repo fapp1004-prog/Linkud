@@ -18,7 +18,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from gateway import audit, paths
+from gateway import audit, dashboard_dev, paths
 from gateway.cache import TrustStore, Verdict
 
 HOST = "127.0.0.1"
@@ -134,8 +134,8 @@ def render(store: TrustStore, ref: str = "", notice: str = "") -> str:
     recent = [r for r in audit.read_recent(200) if r.get("mode") == mode][:50]
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5">
-<title>링커드 게이트웨이 대시보드</title><style>{CSS}</style></head><body><main>
-<h1>링커드 게이트웨이 대시보드</h1>{mode_banner()}<p class="sub">5초마다 새로고침 · 도구 {len(all_v)}개 판정 · 승인 대기 {len(pending)}개</p>{note}
+<title>링커드 게이트웨이 대시보드</title><style>{CSS}{dashboard_dev.DEV_CSS}</style></head><body><main>
+<h1>링커드 게이트웨이 대시보드</h1>{dashboard_dev.nav('ops')}{mode_banner()}<p class="sub">5초마다 새로고침 · 도구 {len(all_v)}개 판정 · 승인 대기 {len(pending)}개</p>{note}
 <form class="search" method="get" action="/"><input name="ref" placeholder="참조번호 (LK-...)" value="{esc(ref)}"><button>조회</button></form>
 {ref_html}
 <h2>승인 대기</h2>{verdict_rows(pending, True)}
@@ -164,6 +164,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path == "/dev":         # 개발자 탭: 평가 실행 결과 (testservers_eval, 로컬 전용)
+            return self._send(200, dashboard_dev.render(parse_qs(url.query), CSS))
+        if url.path == "/dev.csv":
+            body, name = dashboard_dev.csv_export(parse_qs(url.query))
+            return self._send(200, body, "text/csv; charset=utf-8",
+                              {"Content-Disposition": f'attachment; filename="{name}"'})
         if url.path != "/":
             return self._send(404, "not found", "text/plain; charset=utf-8")
         q = parse_qs(url.query)
