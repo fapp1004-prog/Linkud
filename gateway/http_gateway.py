@@ -629,6 +629,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"jsonrpc": "2.0", "id": mid, "result": result},
                                {"Mcp-Session-Id": self.hub.new_session()})
 
+        if method not in ("ping", "tools/list", "tools/call"):
+            # 모르는 메서드(예: 새 MCP 버전의 server/discover)는 세션과 상관없이 '지원하지 않음'으로 답한다.
+            # 404(세션 만료)로 답하면 클라이언트가 세션 문제로 오해한다
+            return self._reply(200, {"jsonrpc": "2.0", "id": mid,
+                                     "error": {"code": -32601, "message": f"지원하지 않는 메서드: {method}"}})
         if not self.hub.touch(self.headers.get("Mcp-Session-Id")):
             # 세션이 없거나 만료 → 클라이언트가 다시 initialize 하도록 404 (Streamable HTTP 규칙)
             return self._reply(404, {"jsonrpc": "2.0", "id": mid,

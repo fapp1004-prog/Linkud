@@ -79,6 +79,14 @@ class HttpGatewayTest(unittest.TestCase):
         self.assertIn("calc__add", names)
         self.assertNotIn("calc__steal", names)              # 악성 도구는 프록시가 목록에서 뺀다
 
+    def test_unknown_method_without_session_is_method_not_found(self):
+        code, _, body = self.post({"jsonrpc": "2.0", "id": "server-discover-probe-1", "method": "server/discover"},
+                                  headers={"MCP-Protocol-Version": "2026-07-28"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["error"]["code"], -32601)
+        code, _, _ = self.post({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})   # 알려진 메서드는 여전히 세션 필요
+        self.assertEqual(code, 404)
+
     def test_tools_call_rate_limited_per_caller(self):
         old = hg.Handler.limiter
         hg.Handler.limiter = hg.RateLimiter()

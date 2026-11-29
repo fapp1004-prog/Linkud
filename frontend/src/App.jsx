@@ -55,6 +55,9 @@ export default function App() {
           <a className="cmd-quiet" href="/classic">
             /classic
           </a>
+          <form className="logout" method="post" action="/logout">
+            <button type="submit" className="cmd-btn">/logout</button>
+          </form>
         </nav>
 
         <main id="main" className="main">
