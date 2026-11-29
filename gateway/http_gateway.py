@@ -264,6 +264,26 @@ GRADE_TEXT = {"block": ("✗", "차단됨", "검사에서 위험하다고 판정
               "restrict": ("◆", "제한됨", "관리자 승인이 있어야 쓸 수 있는 도구입니다.")}
 
 
+_UESC = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _readable(text: str) -> str:
+    """검사기 근거에 섞인 \\uXXXX(아스키 JSON)를 사람이 읽을 글자로. 판정 JSON이면 확률·이유·근거만 뽑는다."""
+    text = str(text)
+    i = text.find("{")
+    if i >= 0:
+        try:
+            d = json.loads(text[i:])
+            if isinstance(d, dict) and "attack_probability" in d:
+                core = f"공격 확률 {d.get('attack_probability')} / 이유: {d.get('reason', '')}"
+                if d.get("evidence"):
+                    core += f" / 근거: {d['evidence']}"
+                return (text[:i] + core).strip()
+        except ValueError:
+            pass
+    return _UESC.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
 def report_page(data: dict | None, host: str, role: str = "user") -> str:
     """거절 한 건을 보여주는 읽기 전용 페이지. 도구 이름·근거는 공격자가 쓴 글일 수 있어 전부 이스케이프한다."""
     import html as _html
@@ -279,11 +299,11 @@ def report_page(data: dict | None, host: str, role: str = "user") -> str:
         grade = rec.get("grade") or v.get("grade") or "unknown"
         glyph, label, desc = GRADE_TEXT.get(grade, GRADE_TEXT["unknown"])
         cls = "warn" if grade == "restrict" else "bad"
-        reasons = [r for r in (v.get("reasons") or []) if r][:8]
+        reasons = [_readable(r) for r in (v.get("reasons") or []) if r][:8]
         for c in v.get("checkers") or []:
             ev = c.get("evidence")
             if ev and len(reasons) < 8:
-                reasons.append(f"{c.get('checker', '?')}: {ev}")
+                reasons.append(f"{c.get('checker', '?')}: {_readable(ev)}")
         rows = [("참조번호", data.get("ref", "")), ("서버", rec.get("server_id") or v.get("server", "?")),
                 ("도구", rec.get("tool") or v.get("tool", "?")), ("시각", rec.get("ts", "?"))]
         dev = role == "dev"
@@ -630,6 +650,14 @@ class Handler(BaseHTTPRequestHandler):
                                  "error": {"code": -32601, "message": f"지원하지 않는 메서드: {method}"}})
 
 
+def _warm_up(hub: "Hub") -> None:
+    try:
+        tools = hub.tools()
+        log.info("미리 검사 완료: 노출 도구 %d개", len(tools))
+    except Exception as e:  # noqa: BLE001 — 실패해도 첫 요청 때 다시 검사한다
+        log.warning("미리 검사 실패(첫 요청 때 다시 검사): %s", e)
+
+
 def serve() -> None:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -638,6 +666,8 @@ def serve() -> None:
     servers_file = Path(os.environ.get("LINKUD_SERVERS", paths.REPO_ROOT / "servers.yaml"))
     hub = Hub(load_servers(servers_file))
     Handler.hub = hub
+    # real 모드는 첫 검사(GPT)가 몇 초 걸려 클라이언트가 기다리다 끊을 수 있다 → 켜지자마자 목록(=검사)을 미리 돌린다
+    threading.Thread(target=_warm_up, args=(hub,), daemon=True).start()
     Handler.path_mcp = os.environ.get("LINKUD_MCP_PATH", "/mcp")
     Handler.oauth = (OAuthServer(os.environ.get("LINKUD_OAUTH_DB") or paths.REPO_ROOT / "data" / "oauth.db")
                      if os.environ.get("LINKUD_OAUTH") == "1" else None)
