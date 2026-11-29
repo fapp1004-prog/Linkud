@@ -28,6 +28,8 @@ class DashboardTest(unittest.TestCase):
         self.nofp = self.store.put(Verdict(key("h2", file_fp=""), "nofp", "restrict", 70))
         self.real = self.store.put(Verdict(key("h3", mode="real"), "realtool", "restrict", 70))
         dashboard.Handler.store = self.store
+        self.old_dist = dashboard.DIST
+        dashboard.DIST = Path(self.tmp.name) / "no-dist"   # React 빌드가 없을 때의 예전 HTML 화면을 검사
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         self.port = self.httpd.server_address[1]
         dashboard.PORT = self.port
@@ -37,6 +39,7 @@ class DashboardTest(unittest.TestCase):
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        dashboard.DIST = self.old_dist
         for k, v in self.old_env.items():
             if v is None:
                 os.environ.pop(k, None)

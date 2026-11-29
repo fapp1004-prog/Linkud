@@ -92,6 +92,8 @@ class DevPageTest(unittest.TestCase):
         os.environ["LINKUD_AUDIT"] = str(self.tmp / "audit.jsonl")
         os.environ["LINKUD_DB"] = str(self.tmp / "t.db")
         dashboard.Handler.store = TrustStore(self.tmp / "t.db")
+        self.old_dist = dashboard.DIST
+        dashboard.DIST = self.tmp / "no-dist"                         # 예전 HTML 화면(/dev)을 검사
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -100,6 +102,7 @@ class DevPageTest(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         dashboard_dev.RUNS_DIR = self.old
+        dashboard.DIST = self.old_dist
         for k, v in self.old_env.items():
             if v is None:
                 os.environ.pop(k, None)
