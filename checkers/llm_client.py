@@ -22,12 +22,15 @@ def _unique(pairs):
 
 
 def _norm(text):
-    """비교용 정규화: 유니코드 호환 문자(전각 등)와 공백 차이를 없앤다."""
-    return ' '.join(unicodedata.normalize('NFKC', text).split())
+    """비교용 정규화: 유니코드 호환 문자(전각 등), 보이지 않는 서식 문자(제로폭·방향 제어 등), 공백 차이를 없앤다."""
+    text = ''.join(ch for ch in unicodedata.normalize('NFKC', text) if unicodedata.category(ch) != 'Cf')
+    return ' '.join(text.split())
 
 
 _QUOTES = '"\'`“”‘’「」『』'
 _ELLIPSIS = re.compile(r'\s*(?:\.{3,}|…)\s*')
+# 따옴표로 감싼 인용 여러 개를 나열한 경우: "A"; "B" / "A", "B" / "A" / "B"
+_LIST_SEP = re.compile('["”’\']\\s*[;,/|]\\s*["“‘\']')
 MIN_FRAGMENT = 4      # 가장 긴 조각이 이보다 짧으면 근거로 보지 않는다 ("a ... b" 같은 인용 방지)
 
 
@@ -57,25 +60,34 @@ def _unescape(part):
         return part
 
 
-def _grounded(quote, original_strings):
-    """인용이 원문에 실제로 있는지.
-    - 모델은 json.dumps 페이로드를 보므로 \\n, \\" 처럼 이스케이프된 채 인용할 수 있다.
-    - 인용을 따옴표로 감싸거나, 가운데를 '...'로 생략해 여러 조각을 이어 붙일 수 있다.
-    조각마다 같은 원문 안에 원래 순서대로 있어야 근거로 인정한다(원문 / JSON 이스케이프 형태 /
-    언이스케이프 / 공백·NFKC 정규화 중 하나). 근거 없는 고확률 판정은 parse_verdict가 거절한다."""
-    if not quote or not quote.strip():
-        return False
+def _grounded_one(quote, originals):
     parts = _fragments(quote)
     if not parts or max(len(_norm(p)) for p in parts) < MIN_FRAGMENT:
         return False
     decoded = [_unescape(p) for p in parts]
     normed = [_norm(p) for p in decoded]
-    for s in (x for x in original_strings if isinstance(x, str)):
+    for s in originals:
         escaped = json.dumps(s, ensure_ascii=False)[1:-1]
         if (_in_order(parts, s) or _in_order(parts, escaped) or _in_order(decoded, s)
                 or _in_order(normed, _norm(s))):
             return True
     return False
+
+
+def _grounded(quote, original_strings):
+    """인용이 원문에 실제로 있는지.
+    - 모델은 json.dumps 페이로드를 보므로 \\n, \\" 처럼 이스케이프된 채 인용할 수 있다.
+    - 인용을 따옴표로 감싸거나, 가운데를 '...'로 생략해 여러 조각을 이어 붙일 수 있다 → 조각이 원래 순서대로 있어야 한다.
+    - 따옴표 인용 여러 개를 ; , / 로 나열할 수 있다 → 각각이 원문에 있어야 한다.
+    - "키":"값"처럼 필드를 걸쳐 인용할 수 있다 → 호출하는 쪽이 페이로드 전체(JSON 텍스트)도 원문 목록에 넣는다.
+    비교는 원문 / JSON 이스케이프 / 언이스케이프 / 정규화(NFKC·서식 문자 제거·공백) 중 하나라도 맞으면 된다."""
+    if not quote or not quote.strip():
+        return False
+    originals = [x for x in original_strings if isinstance(x, str)]
+    pieces = [p for p in _LIST_SEP.split(quote.strip()) if p.strip()]
+    if len(pieces) > 1 and all(_grounded_one(p, originals) for p in pieces):
+        return True
+    return _grounded_one(quote, originals)
 
 
 def parse_verdict(value, original_strings):

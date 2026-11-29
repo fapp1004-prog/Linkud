@@ -80,7 +80,8 @@ class Inspector:
             cache_only = True
         ticket = cache.acquire(key, payload_hash, prompt_fp, reserve, c.budget_usd,
                                deadline=started + c.timeout, cache_only=cache_only, fresh=fresh)
-        originals = [value for _, value in text_fields(tool)]
+        # 모델이 실제로 본 페이로드(JSON 텍스트)도 근거 대조에 넣는다: "키":"값"처럼 필드를 걸친 인용 대비
+        originals = [value for _, value in text_fields(tool)] + [payload]
         if 'cached' in ticket:
             verdict = llm_client.parse_verdict(ticket['cached'], originals)
             self.last_meta.update(cache_hit=True, usage=ticket['usage'])
