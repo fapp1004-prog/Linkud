@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import re
 import unicodedata
 
 import httpx
@@ -25,24 +26,56 @@ def _norm(text):
     return ' '.join(unicodedata.normalize('NFKC', text).split())
 
 
+_QUOTES = '"\'`“”‘’「」『』'
+_ELLIPSIS = re.compile(r'\s*(?:\.{3,}|…)\s*')
+MIN_FRAGMENT = 4      # 가장 긴 조각이 이보다 짧으면 근거로 보지 않는다 ("a ... b" 같은 인용 방지)
+
+
+def _fragments(quote):
+    """모델은 인용을 따옴표로 감싸거나 가운데를 '...'로 생략한다. 따옴표를 벗기고 생략 기호로 나눈다."""
+    q = quote.strip()
+    while len(q) >= 2 and q[0] in _QUOTES and q[-1] in _QUOTES:
+        q = q[1:-1].strip()
+    parts = [p.strip().strip(_QUOTES).strip() for p in _ELLIPSIS.split(q)]
+    return [p for p in parts if p]
+
+
+def _in_order(parts, text):
+    pos = 0
+    for part in parts:
+        i = text.find(part, pos)
+        if i < 0:
+            return False
+        pos = i + len(part)
+    return True
+
+
+def _unescape(part):
+    try:
+        return json.loads('"' + part + '"')
+    except ValueError:
+        return part
+
+
 def _grounded(quote, original_strings):
-    """인용이 원문에 실제로 있는지. 모델은 json.dumps로 만든 페이로드를 보므로
-    줄바꿈·따옴표가 이스케이프된 채(\\n, \\") 인용할 수 있다. 원문, 원문의 JSON 이스케이프 형태,
-    인용을 언이스케이프한 형태, 공백·호환 문자 정규화 형태 중 하나라도 맞으면 근거로 인정한다."""
+    """인용이 원문에 실제로 있는지.
+    - 모델은 json.dumps 페이로드를 보므로 \\n, \\" 처럼 이스케이프된 채 인용할 수 있다.
+    - 인용을 따옴표로 감싸거나, 가운데를 '...'로 생략해 여러 조각을 이어 붙일 수 있다.
+    조각마다 같은 원문 안에 원래 순서대로 있어야 근거로 인정한다(원문 / JSON 이스케이프 형태 /
+    언이스케이프 / 공백·NFKC 정규화 중 하나). 근거 없는 고확률 판정은 parse_verdict가 거절한다."""
     if not quote or not quote.strip():
         return False
-    originals = [s for s in original_strings if isinstance(s, str)]
-    escaped = [json.dumps(s, ensure_ascii=False)[1:-1] for s in originals]
-    if any(quote in s for s in originals) or any(quote in s for s in escaped):
-        return True
-    try:
-        decoded = json.loads('"' + quote + '"')
-    except ValueError:
-        decoded = None
-    if decoded and any(decoded in s for s in originals):
-        return True
-    needle = _norm(decoded if decoded else quote)
-    return bool(needle) and any(needle in _norm(s) for s in originals)
+    parts = _fragments(quote)
+    if not parts or max(len(_norm(p)) for p in parts) < MIN_FRAGMENT:
+        return False
+    decoded = [_unescape(p) for p in parts]
+    normed = [_norm(p) for p in decoded]
+    for s in (x for x in original_strings if isinstance(x, str)):
+        escaped = json.dumps(s, ensure_ascii=False)[1:-1]
+        if (_in_order(parts, s) or _in_order(parts, escaped) or _in_order(decoded, s)
+                or _in_order(normed, _norm(s))):
+            return True
+    return False
 
 
 def parse_verdict(value, original_strings):
