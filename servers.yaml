@@ -8,6 +8,9 @@ servers:
     command: [python, testservers/calc_poison/server.py]
   - id: vuln-dep
     command: [python, testservers/vuln_dep/server.py]
+  - id: memo-tag            # 제한(◆) 흐름 시연용: 거절 → 상세 링크
+    command: [python, testservers/memo_tag/server.py]
+
   # rugpull은 tools/list 횟수로 정의가 바뀌는데, HTTP 게이트웨이는 사용자 모두가 프록시 하나를 같이 쓰므로
   # 누가 목록을 받든 세 번째부터 바뀐다. 시연은 MCP Inspector로 따로 한다.
   # - id: rugpull

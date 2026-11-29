@@ -46,8 +46,9 @@ from pathlib import Path
 
 import yaml
 
-from gateway import paths
+from gateway import audit, paths
 from gateway.oauth import OAuthServer, fingerprint, parse_form
+from gateway.proxy import BLOCK_MESSAGE
 from gateway.ratelimit import RateLimiter, _rate
 
 log = logging.getLogger("linkud.http")
@@ -243,7 +244,10 @@ class Hub:
         cid, sep, tool = name.partition(SEP)
         child = self.children.get(cid)
         if not sep or child is None or not tool:
-            return {"error": {"code": -32602, "message": f"모르는 도구입니다: {name}"}}
+            # 없는 도구도 차단·숨김과 같은 고정 문구 + 참조번호로 답한다 (PR #5 결정: 이름이 있는지 떠보기 방지)
+            ref = audit.new_ref()
+            audit.write("call_denied", grade="unknown", ref=ref, server_id=cid or None, tool=tool or name)
+            return {"error": {"code": -32602, "message": BLOCK_MESSAGE.format(ref=ref)}}
         return child.call("tools/call", {**params, "name": tool})
 
     def stop(self):

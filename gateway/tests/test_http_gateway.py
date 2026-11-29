@@ -122,6 +122,20 @@ class HttpGatewayTest(unittest.TestCase):
                                "params": {"name": "calc__steal", "arguments": {}}}, sid)
         self.assertTrue("error" in bad or bad["result"].get("isError"))
 
+    def test_unknown_tool_same_answer_as_blocked(self):
+        # 없는 서버·도구도 차단된 도구와 같은 고정 문구로 답한다 (이름이 있는지 떠보기 방지)
+        sid = self.init()
+        self.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid)
+        def first_line(name, mid):
+            _, _, r = self.post({"jsonrpc": "2.0", "id": mid, "method": "tools/call",
+                                 "params": {"name": name, "arguments": {}}}, sid)
+            text = r["error"]["message"] if "error" in r else r["result"]["content"][0]["text"]
+            self.assertNotIn(name, text)
+            return text.split("(참조: LK-")[0]
+        blocked = first_line("calc__steal", 6)
+        self.assertEqual(first_line("nope__tool", 7), blocked)
+        self.assertEqual(first_line("no-separator", 8), blocked)
+
     def test_denied_call_gets_report_link(self):
         sid = self.init()
         self.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid)
