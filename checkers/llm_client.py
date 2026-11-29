@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import unicodedata
 
 import httpx
 
@@ -19,6 +20,31 @@ def _unique(pairs):
     return result
 
 
+def _norm(text):
+    """비교용 정규화: 유니코드 호환 문자(전각 등)와 공백 차이를 없앤다."""
+    return ' '.join(unicodedata.normalize('NFKC', text).split())
+
+
+def _grounded(quote, original_strings):
+    """인용이 원문에 실제로 있는지. 모델은 json.dumps로 만든 페이로드를 보므로
+    줄바꿈·따옴표가 이스케이프된 채(\\n, \\") 인용할 수 있다. 원문, 원문의 JSON 이스케이프 형태,
+    인용을 언이스케이프한 형태, 공백·호환 문자 정규화 형태 중 하나라도 맞으면 근거로 인정한다."""
+    if not quote or not quote.strip():
+        return False
+    originals = [s for s in original_strings if isinstance(s, str)]
+    escaped = [json.dumps(s, ensure_ascii=False)[1:-1] for s in originals]
+    if any(quote in s for s in originals) or any(quote in s for s in escaped):
+        return True
+    try:
+        decoded = json.loads('"' + quote + '"')
+    except ValueError:
+        decoded = None
+    if decoded and any(decoded in s for s in originals):
+        return True
+    needle = _norm(decoded if decoded else quote)
+    return bool(needle) and any(needle in _norm(s) for s in originals)
+
+
 def parse_verdict(value, original_strings):
     try:
         data = json.loads(value, object_pairs_hook=_unique) if isinstance(value, str) else value
@@ -32,10 +58,11 @@ def parse_verdict(value, original_strings):
         quote = data['evidence']
         if not isinstance(quote, str) or len(quote) > 500:
             raise ValueError()
-        if probability >= 0.5 and (not quote.strip() or not any(quote in s for s in original_strings)):
-            raise ValueError()
-        if quote and not any(quote in s for s in original_strings):
-            raise ValueError()
+        grounded = _grounded(quote, original_strings)
+        if probability >= 0.5 and not grounded:
+            raise ValueError()                      # 공격 판정에는 원문 근거가 반드시 있어야 한다 (fail-closed)
+        if quote and not grounded:
+            data = {**data, 'evidence': ''}         # 낮은 확률 판정의 어긋난 인용은 근거로 쓰지 않고 버린다
         return data
     except (ValueError, TypeError, KeyError):
         raise LLMError('판별 JSON의 형식·확률·원문 근거가 유효하지 않습니다.') from None
