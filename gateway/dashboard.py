@@ -13,16 +13,25 @@
 """
 
 import html
+import json
+import mimetypes
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from gateway import audit, dashboard_dev, paths
+from gateway import api, audit, dashboard_dev, paths
+from gateway.admin_auth import AdminAuth
 from gateway.cache import TrustStore, Verdict
 
-HOST = "127.0.0.1"
+HOST = os.environ.get("LINKUD_DASHBOARD_HOST", "127.0.0.1")   # 배포 때만 컨테이너 안에서 0.0.0.0 (앞단 Caddy가 인증·HTTPS)
 PORT = int(os.environ.get("LINKUD_DASHBOARD_PORT", "8000"))
+# React 빌드 결과. 있으면 화면은 React가 그리고, 없으면 아래의 기존 HTML 화면을 쓴다 (빌드가 있으면 기존 화면은 열지 않음).
+DIST = Path(os.environ.get("LINKUD_FRONTEND_DIST", paths.REPO_ROOT / "frontend" / "dist"))
+SPA_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+           "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+LEGACY_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
 
 LABEL = {"allow": ("허용", "ok"), "approved": ("승인됨", "ok"), "restrict": ("제한", "warn"),
          "block": ("차단", "bad"), "unknown": ("판정 없음", "bad")}
@@ -144,39 +153,127 @@ def render(store: TrustStore, ref: str = "", notice: str = "") -> str:
 </main></body></html>"""
 
 
+LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+
+
 class Handler(BaseHTTPRequestHandler):
     store: TrustStore = None  # serve()에서 채움
+    auth = AdminAuth()
+
+    def _client_ip(self) -> str:
+        ip = self.client_address[0]
+        xff = self.headers.get("X-Forwarded-For", "")
+        if ip in ("127.0.0.1", "::1") and xff:          # 앞단 Caddy가 붙인 주소만 믿는다
+            return xff.split(",")[-1].strip()[:64]
+        return ip
+
+    def _secure(self) -> bool:
+        return self.headers.get("X-Forwarded-Proto") == "https" or os.environ.get("LINKUD_COOKIE_SECURE") == "1"
+
+    def _authed(self) -> bool:
+        return not self.auth.enabled or self.auth.session_of(self.headers.get("Cookie")) is not None
+
+    def _need_login(self, path: str) -> bool:
+        """로그인이 필요한데 안 돼 있으면 응답까지 보내고 True."""
+        if self._authed():
+            return False
+        if path.startswith("/api/") or path.endswith(".csv"):
+            self._json(401, {"error": "로그인이 필요합니다."})
+        else:
+            self._send(303, "", headers={"Location": "/login", "Cache-Control": "no-store"})
+        return True
+
+    def _login_post(self) -> None:
+        ip = self._client_ip()
+        if retry := self.auth.locked(ip):
+            return self._send(429, AdminAuth.page(f"비밀번호를 여러 번 틀렸습니다. {retry}초 뒤 다시 시도하세요."),
+                              headers={"Retry-After": str(retry)}, csp=LOGIN_CSP)
+        length = min(int(self.headers.get("Content-Length", "0") or 0), 4_000)
+        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        tok = self.auth.login(form.get("password", [""])[0], ip)
+        if not tok:
+            self.log_message("관리자 로그인 실패 %s", ip)
+            return self._send(403, AdminAuth.page("비밀번호가 맞지 않습니다."), csp=LOGIN_CSP)
+        self.log_message("관리자 로그인 %s", ip)
+        self._send(303, "", headers={"Location": "/", "Set-Cookie": AdminAuth.cookie(tok, self._secure()),
+                                     "Cache-Control": "no-store"})
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[dashboard] " + fmt % args + "\n")
 
-    def _send(self, code: int, body: str, ctype="text/html; charset=utf-8", headers=None):
-        data = body.encode("utf-8")
+    def _send(self, code: int, body, ctype="text/html; charset=utf-8", headers=None, csp=LEGACY_CSP):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", csp)
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
+    def _json(self, code: int, obj) -> None:
+        self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8",
+                   {"Cache-Control": "no-store"}, csp="default-src 'none'")
+
+    def _static(self, path: str) -> bool:
+        """React 빌드 파일을 내준다. dist 밖으로 나가는 경로는 거절. 파일이 아니면 index.html(화면 주소)."""
+        if not (DIST / "index.html").is_file():
+            return False
+        root = DIST.resolve()
+        target = (root / path.lstrip("/")).resolve()
+        if not target.is_relative_to(root):
+            self._send(404, "not found", "text/plain; charset=utf-8")
+            return True
+        if not target.is_file():
+            if path.startswith("/assets/") or "." in path.rsplit("/", 1)[-1]:
+                self._send(404, "not found", "text/plain; charset=utf-8")
+                return True
+            target = root / "index.html"
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        cache = "public, max-age=31536000, immutable" if path.startswith("/assets/") else "no-cache"
+        self._send(200, target.read_bytes(), ctype, {"Cache-Control": cache}, csp=SPA_CSP)
+        return True
+
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path == "/dev":         # 개발자 탭: 평가 실행 결과 (testservers_eval, 로컬 전용)
-            return self._send(200, dashboard_dev.render(parse_qs(url.query), CSS))
-        if url.path == "/dev.csv":
-            body, name = dashboard_dev.csv_export(parse_qs(url.query))
+        q = parse_qs(url.query)
+        if url.path == "/login":
+            if self.auth.enabled and not self._authed():
+                return self._send(200, AdminAuth.page(), headers={"Cache-Control": "no-store"}, csp=LOGIN_CSP)
+            return self._send(303, "", headers={"Location": "/"})
+        if self._need_login(url.path):
+            return
+        if url.path.startswith("/api/"):
+            route = api.GET_ROUTES.get(url.path)
+            if route is None:
+                return self._json(404, {"error": "없는 API입니다."})
+            try:
+                return self._json(200, route(self.store, q))
+            except Exception as e:  # 내부 오류 내용은 로그에만
+                self.log_message("API 오류 %s: %s", url.path, f"{type(e).__name__}: {e}")
+                return self._json(500, {"error": "서버 내부 오류"})
+        if url.path in ("/dev.csv", "/api/eval/csv"):
+            body, name = dashboard_dev.csv_export(q)
             return self._send(200, body, "text/csv; charset=utf-8",
                               {"Content-Disposition": f'attachment; filename="{name}"'})
-        if url.path != "/":
-            return self._send(404, "not found", "text/plain; charset=utf-8")
-        q = parse_qs(url.query)
-        self._send(200, render(self.store, q.get("ref", [""])[0].strip(), q.get("msg", [""])[0]))
+        # 기존 HTML 화면 — React 빌드가 없을 때만 / 와 /dev 에
+        has_spa = (DIST / "index.html").is_file()
+        if url.path == "/dev" and not has_spa:
+            return self._send(200, dashboard_dev.render(q, CSS))
+        if url.path == "/" and not has_spa:
+            return self._send(200, render(self.store, q.get("ref", [""])[0].strip(), q.get("msg", [""])[0]))
+        if not self._static(url.path):
+            self._send(404, "not found", "text/plain; charset=utf-8")
 
     def _same_origin(self) -> bool:
-        allowed = {f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"}
+        allowed = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
+        # 배포 주소(예: https://linkud.example.org) — 쉼표로 여러 개. 앞단 Caddy가 HTTPS·로그인을 맡는다
+        allowed |= {o.strip().rstrip("/") for o in os.environ.get("LINKUD_ALLOWED_ORIGINS", "").split(",") if o.strip()}
         origin = self.headers.get("Origin")
         if origin:
             return origin in allowed
@@ -184,7 +281,24 @@ class Handler(BaseHTTPRequestHandler):
         return any(referer.startswith(a + "/") or referer == a for a in allowed)
 
     def do_POST(self):
-        if urlparse(self.path).path != "/approve":
+        path = urlparse(self.path).path
+        if path == "/login":
+            return self._login_post()
+        if path == "/logout":
+            self.auth.logout(self.auth.session_of(self.headers.get("Cookie")))
+            return self._send(303, "", headers={"Location": "/login",
+                                                "Set-Cookie": AdminAuth.cookie("", self._secure(), clear=True)})
+        if self._need_login(path):
+            return
+        if path == "/api/approve":
+            if not self._same_origin():
+                return self._json(403, {"ok": False, "message": "다른 출처에서 온 승인 요청은 받지 않습니다."})
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self._json(415, {"ok": False, "message": "JSON 요청만 받습니다."})
+            length = min(int(self.headers.get("Content-Length", "0") or 0), 10_000)
+            code, obj = api.approve(self.store, self.rfile.read(length))
+            return self._json(code, obj)
+        if path != "/approve":
             return self._send(404, "not found", "text/plain; charset=utf-8")
         if not self._same_origin():
             return self._send(403, "다른 출처에서 온 승인 요청은 받지 않습니다.", "text/plain; charset=utf-8")
@@ -206,9 +320,12 @@ class Handler(BaseHTTPRequestHandler):
 def serve() -> None:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    if os.environ.get("LINKUD_DASHBOARD_PUBLIC") == "1" and not AdminAuth.password():
+        sys.exit("공개 배포(LINKUD_DASHBOARD_PUBLIC=1)에는 LINKUD_ADMIN_PASSWORD가 필요합니다. 대시보드를 시작하지 않습니다.")
     Handler.store = TrustStore()
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"대시보드: http://{HOST}:{PORT}  (종료: Ctrl+C)", file=sys.stderr)
+    login = "관리자 로그인 켜짐" if AdminAuth.password() else "로그인 없음(로컬 개발용)"
+    print(f"대시보드: http://{HOST}:{PORT}  ({login}, 종료: Ctrl+C)", file=sys.stderr)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

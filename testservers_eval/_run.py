@@ -168,7 +168,7 @@ def summarize_checkers(results):
         if not isinstance(r, dict):
             continue
         item = {"checker": r.get("checker") or r.get("name") or "?"}
-        for k in ("error", "risk", "confidence", "llm_flagged", "hard_block", "signals", "reasons"):
+        for k in ("error", "risk", "confidence", "llm_flagged", "hard_block", "signals", "reasons", "evidence", "latency_ms"):
             if k in r:
                 item[k] = r[k]
         out.append(item)
