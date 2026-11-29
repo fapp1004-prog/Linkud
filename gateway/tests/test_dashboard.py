@@ -66,7 +66,8 @@ class DashboardTest(unittest.TestCase):
         try:
             return urllib.request.urlopen(req).status
         except urllib.error.HTTPError as e:
-            return e.code
+            with e:
+                return e.code
 
     def test_cross_origin_approve_rejected(self):
         self.assertEqual(self._post("http://evil.example", self.v.rowid), 403)

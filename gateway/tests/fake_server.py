@@ -7,10 +7,15 @@ FAKE_NOISY=1    stdout에 JSON이 아닌 줄을 섞는다 (게이트웨이가 �
 FAKE_RUGPULL_OUTPUT=1  두 번째 tools/list부터 add의 outputSchema만 바뀐다 (해시가 전체를 보는지 확인).
 FAKE_ENV_DUMP=<경로>   시작할 때 받은 환경변수 이름 목록을 그 파일에 쓴다 (비밀 변수 차단 확인).
 FAKE_CHURN=1    tools/list마다 add 설명이 바뀐다 (해시 변경 횟수 제한 확인).
+FAKE_BADBYTES=1 응답마다 앞에 UTF-8이 아닌 줄(cp949 한글)을 섞는다 (게이트웨이가 버리고 계속 돌아야 함).
 """
 import json
 import os
 import sys
+
+# MCP stdio는 UTF-8. Windows는 파이프 기본 인코딩이 cp949라서 명시한다 (C의 테스트 서버와 같은 방식)
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8")
 
 TOOLS = [
     {"name": "add", "description": "두 수를 더한다.",
@@ -44,6 +49,10 @@ for line in sys.stdin:
         continue
     if os.environ.get("FAKE_NOISY") == "1":
         print("서버가 찍은 잡음", flush=True)
+    if os.environ.get("FAKE_BADBYTES") == "1":
+        sys.stdout.flush()
+        sys.stdout.buffer.write("윈도우 한글 출력".encode("cp949") + b"\n")
+        sys.stdout.buffer.flush()
     if method == "initialize":
         res = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                "serverInfo": {"name": "fake-calc", "version": "1.0.0"}}

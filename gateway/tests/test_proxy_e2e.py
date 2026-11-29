@@ -340,6 +340,17 @@ class ProxyE2E(unittest.TestCase):
         self.assertTrue(churn and all(e["rowid"] is None and e["tool"] == "add" for e in churn))
         self.assertFalse([v for v in self.store().all() if "hash_churn" in v.signals])  # DB에 저장 안 됨
 
+    def test_non_utf8_line_is_dropped_and_relay_survives(self):
+        """서버가 UTF-8이 아닌 줄을 섞어도 게이트웨이는 그 줄만 버리고 계속 중계한다 (Windows cp949 출력 대비)."""
+        s = Session(self.tmp.name, FAKE_BADBYTES="1")
+        try:
+            self.assertEqual(s.start()["result"]["serverInfo"]["name"], "fake-calc")
+            self.assertIn("add", s.tools())
+            self.assertEqual(s.call("add")["result"]["content"][0]["text"], "called add")
+            self.assertEqual(s.bad_lines, [])   # AI 앱 쪽으로는 깨진 줄이 안 나감
+        finally:
+            s.close()
+
     def test_child_env_withholds_secrets(self):
         """서버 프로세스에는 비밀처럼 보이는 변수·LINKUD_*를 넘기지 않고, --pass-env로 명시한 것만 넘긴다 (결정 #37)."""
         dump = self.dir / "env.json"

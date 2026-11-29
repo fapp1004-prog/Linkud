@@ -127,7 +127,7 @@ class Gateway:
                 continue
             try:
                 msg = json.loads(raw)
-            except json.JSONDecodeError:
+            except ValueError:  # JSON이 아니거나 UTF-8이 아닌 바이트 (UnicodeDecodeError도 ValueError)
                 log.warning("AI 앱이 보낸 JSON이 아닌 줄을 서버로 그대로 넘김")
                 with self._server_lock:
                     self.proc.stdin.write(raw)
@@ -150,8 +150,10 @@ class Gateway:
                 continue
             try:
                 msg = json.loads(raw)
-            except json.JSONDecodeError:
-                log.warning("서버가 JSON이 아닌 줄을 보냄 → 버림: %r", raw[:200])
+            except ValueError:
+                # JSON이 아니거나 UTF-8이 아닌 줄(예: Windows에서 cp949로 출력하는 서버)은 버린다.
+                # UnicodeDecodeError도 ValueError라 여기서 잡힌다 — 못 잡으면 중계 스레드가 죽어 응답이 영영 안 간다
+                log.warning("서버가 JSON(UTF-8)이 아닌 줄을 보냄 → 버림: %r", raw[:200])
                 continue
             try:
                 self.handle_server(msg)
