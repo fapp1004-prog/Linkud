@@ -59,6 +59,78 @@ export function fromRow(r) {
   }
 }
 
+
+// 판정 이유 안의 JSON 조각({"path":…,"excerpt":…})을 읽기 좋게 풀어 보여 준다
+function splitJson(text) {
+  const out = []
+  let i = 0
+  while (i < text.length) {
+    const start = text.indexOf('{', i)
+    if (start < 0) break
+    let depth = 0, inStr = false, esc = false, end = -1
+    for (let j = start; j < text.length; j++) {
+      const ch = text[j]
+      if (inStr) {
+        if (esc) esc = false
+        else if (ch === '\\') esc = true
+        else if (ch === '"') inStr = false
+      } else if (ch === '"') inStr = true
+      else if (ch === '{') depth++
+      else if (ch === '}' && --depth === 0) { end = j; break }
+    }
+    if (end < 0) break
+    let obj = null
+    try { obj = JSON.parse(text.slice(start, end + 1)) } catch { obj = null }
+    if (obj && typeof obj === 'object') {
+      if (start > i) out.push(text.slice(i, start))
+      out.push(obj)
+      i = end + 1
+    } else {
+      out.push(text.slice(i, start + 1))
+      i = start + 1
+    }
+  }
+  if (i < text.length) out.push(text.slice(i))
+  return out
+}
+
+const TAG = /(<\/?[A-Za-z][\w-]*>)/
+function Excerpt({ text }) {
+  return (
+    <pre className="rj-excerpt">
+      {String(text).split(TAG).map((part, k) =>
+        TAG.test(part) ? <mark key={k} className="hit hit-quote">{part}</mark> : part,
+      )}
+    </pre>
+  )
+}
+
+function ReasonText({ text }) {
+  const parts = splitJson(String(text ?? ''))
+  return parts.map((p, k) => {
+    if (typeof p === 'string') {
+      const t = p.replace(/\s*[—:-]\s*$/, '').trim()
+      return t ? <span key={k} className="rj-text">{t}</span> : null
+    }
+    return (
+      <div key={k} className="rj">
+        {Object.entries(p).map(([key, val]) => (
+          <div key={key} className="rj-row">
+            <span className="rj-key">{key}</span>
+            {key === 'excerpt' || key === 'quote' ? (
+              <Excerpt text={val} />
+            ) : Array.isArray(val) ? (
+              <span className="rj-chips">{val.map((x, n) => <code key={n} className="rj-chip">{String(x)}</code>)}</span>
+            ) : (
+              <span className="rj-val">{typeof val === 'object' ? JSON.stringify(val) : String(val)}</span>
+            )}
+          </div>
+        ))}
+      </div>
+    )
+  })
+}
+
 function CheckerRow({ c }) {
   const name = CHECKERS[c.checker] || c.checker
   return (
@@ -67,7 +139,7 @@ function CheckerRow({ c }) {
       <td className="num">{c.error ? '—' : c.risk ?? '—'}</td>
       <td className="num">{c.confidence !== undefined ? Number(c.confidence).toFixed(2) : '—'}</td>
       <td className="why">
-        {c.error ? <span className="bad-text">{c.error}</span> : <span className="clip3">{c.evidence || '—'}</span>}
+        {c.error ? <span className="bad-text">{c.error}</span> : <div className="clip3">{c.evidence ? <ReasonText text={c.evidence} /> : '—'}</div>}
       </td>
     </tr>
   )
@@ -176,7 +248,7 @@ export function XRay({ item, onClose, onApprove }) {
           {item.reasons && item.reasons.length ? (
             <ul className="reasons">
               {item.reasons.map((r, i) => (
-                <li key={i}>{r}</li>
+                <li key={i}><ReasonText text={r} /></li>
               ))}
             </ul>
           ) : (

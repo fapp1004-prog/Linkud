@@ -31,7 +31,7 @@ export default function App() {
         </a>
         <header className="banner">
           <a className="brand" href="/" onClick={(e) => go(e, '/')}>
-            <b>▲ linkud</b> <span className="dim">gateway v0.1 — 에이전트가 보기 전에, 먼저 본다</span>
+            <b>GateKeep</b> <span className="dim">Linkud 게이트웨이 · 에이전트가 보기 전에, 먼저 본다</span>
           </a>
           {s && (
             <span className="banner-status">
