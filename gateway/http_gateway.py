@@ -288,49 +288,230 @@ def _readable(text: str) -> str:
     return _UESC.sub(lambda m: chr(int(m.group(1), 16)), text)
 
 
+_DEC = json.JSONDecoder()
+CHECKER_NAME = {"injection": ("프롬프트 인젝션 검사", "규칙 + GPT 판별"), "supply_chain": ("공급망 검사", "OSV 취약점 DB"),
+                "identity": ("신원 검사", "서버 파일 지문"), "gateway": ("게이트웨이", "변경 횟수 제한")}
+_TAG = re.compile(r"(&lt;(/?)[A-Za-z][A-Za-z0-9_-]*&gt;)")
+
+
+def _parts(text) -> list:
+    """글 속의 JSON 객체와 나머지 글자를 순서대로 나눈다. 검사기 근거는 '설명 {json} {json}' 꼴이 많다."""
+    s, i, out = str(text), 0, []
+    while i < len(s):
+        j = s.find("{", i)
+        if j < 0:
+            out.append(s[i:])
+            break
+        if j > i:
+            out.append(s[i:j])
+        try:
+            obj, end = _DEC.raw_decode(s, j)
+            out.append(obj)
+            i = end
+        except ValueError:
+            out.append(s[j])
+            i = j + 1
+    merged = []
+    for x in out:                                      # 이어진 글자 조각은 하나로
+        if isinstance(x, str) and merged and isinstance(merged[-1], str):
+            merged[-1] += x
+        else:
+            merged.append(x)
+    return [x for x in merged if not (isinstance(x, str) and not x.strip(" ,;:-—\n"))]
+
+
+def _risk_cls(risk) -> str:
+    try:
+        r = float(risk)
+    except (TypeError, ValueError):
+        return "n"
+    return "bad" if r >= 80 else "warn" if r >= 40 else "ok"
+
+
 def report_page(data: dict | None, host: str, role: str = "user") -> str:
     """거절 한 건을 보여주는 읽기 전용 페이지. 도구 이름·근거는 공격자가 쓴 글일 수 있어 전부 이스케이프한다."""
     import html as _html
-
-    from gateway.oauth import OAuthServer
     e = lambda x: _html.escape(str(x))
+    uesc = lambda t: _UESC.sub(lambda m: chr(int(m.group(1), 16)), str(t))
+    try:
+        from checkers.base import SIGNALS
+    except Exception:                                   # noqa: BLE001 — 설명이 없어도 페이지는 뜬다
+        SIGNALS = {}
+
+    def chips(names) -> str:
+        return "".join(f'<span class="chip" title="{e(SIGNALS.get(n, ""))}">{e(n)}</span>' for n in names or [])
+
+    def excerpt_html(text: str) -> str:
+        """원문 인용: 이스케이프한 뒤 <태그> 부분만 강조."""
+        return _TAG.sub(r'<mark>\1</mark>', e(uesc(text)))
+
+    def evidence_html(ev) -> str:
+        out = []
+        for part in _parts(uesc(ev)):
+            if isinstance(part, dict) and "attack_probability" in part:
+                try:
+                    p = max(0.0, min(1.0, float(part.get("attack_probability"))))
+                except (TypeError, ValueError):
+                    p = 0.0
+                pc = "bad" if p >= 0.8 else "warn" if p >= 0.5 else "ok"
+                q = f'<p class="quote">“{e(part["evidence"])}”</p>' if part.get("evidence") else ""
+                out.append(f'<div class="sub"><div class="sub-h"><span>GPT 판별 · 공격 확률</span>'
+                           f'<b class="{pc}">{p:.2f}</b></div><div class="meter"><i class="{pc}" style="--w:{p * 100:.0f}%"></i></div>'
+                           f'<p>{e(part.get("reason", ""))}</p>{q}</div>')
+            elif isinstance(part, dict) and "excerpt" in part:
+                where = e(part.get("path", "")) or "설명"
+                out.append(f'<div class="sub"><div class="sub-h"><span>문제가 된 원문 <code>{where}</code></span></div>'
+                           f'<pre>{excerpt_html(part["excerpt"])}</pre></div>')
+            elif isinstance(part, dict):
+                rows = "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in list(part.items())[:8])
+                out.append(f'<dl class="kv">{rows}</dl>')
+            else:
+                out.append(f'<p>{e(part.strip())}</p>')
+        return "".join(out)
+
+    def checker_card(c: dict) -> str:
+        name, sub = CHECKER_NAME.get(c.get("checker", ""), (c.get("checker", "?"), ""))
+        risk = c.get("risk")
+        rc = _risk_cls(risk)
+        flags = (('<span class="flag bad">즉시 차단 규칙</span>' if c.get("hard_block") else "")
+                 + ('<span class="flag warn">GPT 경고</span>' if c.get("llm_flagged") else ""))
+        meter = (f'<div class="meter"><i class="{rc}" style="--w:{max(0, min(100, float(risk))):.0f}%"></i></div>'
+                 if rc != "n" else "")
+        body = ""
+        if c.get("signals"):
+            body += f'<div class="chips">{chips(c["signals"])}</div>'
+        if c.get("evidence"):
+            body += evidence_html(c["evidence"])
+        if c.get("error"):
+            body += f'<p class="errline">검사 오류 · {e(uesc(c["error"]))}</p>'
+        return (f'<section class="card"><div class="card-h"><div><h3>{e(name)}</h3><span class="muted">{e(sub)}</span></div>'
+                f'<div class="risk"><span class="muted">위험도</span><b class="{rc}">{e(risk if risk is not None else "—")}</b></div></div>'
+                f'{meter}{flags and f"<div>{flags}</div>"}{body}</section>')
+
     if not data:
-        inner = ('<p class="cmd"><i>$</i>linkud report</p><p class="err">✗ 링크가 만료됐거나 없습니다.</p>'
-                 '<p class="cmd">링크는 24시간 동안만 열립니다. 관리자에게 참조번호를 알려 주세요.</p>')
+        hero = ('<div class="hero bad"><p class="kicker">LINKUD GATEWAY · 거절 기록</p><h1>링크가 만료됐습니다</h1>'
+                '<span class="badge bad">✗ 링크 만료</span>'
+                '<p class="desc">링크가 만료됐거나 없습니다. 링크는 24시간 동안만 열립니다. 관리자에게 참조번호를 알려 주세요.</p></div>')
+        body = ""
     else:
         rec = (data.get("records") or [{}])[0]
         v = data.get("verdict") or {}
         grade = rec.get("grade") or v.get("grade") or "unknown"
         glyph, label, desc = GRADE_TEXT.get(grade, GRADE_TEXT["unknown"])
         cls = "warn" if grade == "restrict" else "bad"
-        reasons = [_readable(r) for r in (v.get("reasons") or []) if r][:8]
-        for c in v.get("checkers") or []:
-            ev = c.get("evidence")
-            if ev and len(reasons) < 8:
-                reasons.append(f"{c.get('checker', '?')}: {_readable(ev)}")
-        rows = [("참조번호", data.get("ref", "")), ("서버", rec.get("server_id") or v.get("server", "?")),
-                ("도구", rec.get("tool") or v.get("tool", "?")), ("시각", rec.get("ts", "?"))]
         dev = role == "dev"
+        title = "이 도구는 실행 전에 멈췄습니다" if grade == "restrict" else "이 도구는 차단됐습니다"
+        hero = (f'<div class="hero {cls}"><p class="kicker">LINKUD GATEWAY · 거절 기록 · {e(data.get("ref", ""))}</p>'
+                f'<h1>{title}</h1><span class="badge {cls}">{glyph} {e(label)}</span><p class="desc">{e(desc)}</p></div>')
+        rows = [("서버", rec.get("server_id") or v.get("server", "?")), ("도구", rec.get("tool") or v.get("tool", "?")),
+                ("시각", str(rec.get("ts", "?")).replace("T", " ")[:19]), ("참조번호", data.get("ref", "")),
+                ("보는 권한", "개발자" if dev else "사용자")]
+        meta = '<dl class="meta">' + "".join(f"<div><dt>{e(k)}</dt><dd>{e(val)}</dd></div>" for k, val in rows) + "</dl>"
+        score = ""
         if dev and v.get("score") is not None:
-            rows.append(("신뢰 점수", f"{v['score']} / 100"))
-        rows.append(("보는 권한", "개발자" if dev else "사용자"))
-        dl = "".join(f"<dt>{e(k)}</dt><dd>{e(val)}</dd>" for k, val in rows)
+            sc = max(0, min(100, int(v["score"])))
+            scls = "ok" if sc >= 80 else "warn" if sc >= 50 else "bad"
+            score = (f'<section class="card"><div class="card-h"><div><h3>신뢰 점수</h3>'
+                     f'<span class="muted">100점에서 위험도를 가중치만큼 뺀 값</span></div>'
+                     f'<div class="risk"><b class="big {scls}">{e(v["score"])} / 100</b></div></div>'
+                     f'<div class="gauge"><i class="{scls}" style="--w:{sc}%"></i><s style="left:50%"></s><s style="left:80%"></s></div>'
+                     '<div class="scale"><span>0–49 차단</span><span>50–79 제한 · 사람 승인</span><span>80+ 허용</span></div></section>')
         if dev:
-            why = "".join(f"<li>{e(r)}</li>" for r in reasons) or "<li>기록된 근거가 없습니다.</li>"
-            detail = f'<p class="cmd"><i>#</i>판정 근거 (개발자에게만 보임)</p><ul class="why">{why}</ul>'
+            cards = "".join(checker_card(c) for c in v.get("checkers") or [] if isinstance(c, dict))
+            notes = []
+            for r in v.get("reasons") or []:
+                head = uesc(r).split("{", 1)[0].strip(" :—-")
+                if head and head not in notes:
+                    notes.append(head)
+            summary = ("<ul class=\"notes\">" + "".join(f"<li>{e(n)}</li>" for n in notes[:6]) + "</ul>") if notes else ""
+            detail = (f'<h2><span class="kick">EVIDENCE</span>판정 근거 <span class="muted">개발자에게만 보임</span></h2>{summary}'
+                      f'{cards or "<p class=muted>기록된 근거가 없습니다.</p>"}')
         else:
             # 근거를 사용자에게 보여 주면 설명을 바꿔 가며 필터를 떠보는 오라클이 된다 (Decision Log 11/2)
-            detail = '<p class="cmd">판정 근거는 관리자가 확인합니다. 문의할 때 참조번호를 알려 주세요.</p>'
-        inner = (f'<p class="cmd"><i>$</i>linkud report {e(data.get("ref", ""))}</p>'
-                 f'<p class="ask {cls}"><span class="g">{glyph}</span>{e(label)}</p>'
-                 f'<p class="cmd">{e(desc)}</p><dl>{dl}</dl>{detail}'
-                 '<p class="cmd">이 페이지는 이 거절 한 건만 보여 주며 24시간 뒤 만료됩니다.</p>')
-    css = OAuthServer._PAGE_CSS + (".ask.bad .g,.err{color:var(--block)}.ask.warn .g{color:var(--restrict)}"
-                                   ".why{margin:0 0 18px;padding-left:22px}.why li{margin:2px 0;color:var(--text)}")
+            detail = ('<section class="card info"><h3>판정 근거는 관리자가 확인합니다</h3>'
+                      '<p>문의할 때 위 참조번호를 알려 주세요. 근거를 공개하면 공격자가 표현을 바꿔 가며 '
+                      '어디까지 통과하는지 떠볼 수 있어서 숨깁니다.</p></section>')
+        body = meta + score + detail
+    css = """
+:root{--bg:#0B0C0E;--panel:rgba(21,23,26,.86);--panel2:#1B1E22;--line:#2B2F34;--text:#ECEDEE;--sub:#B4B9BF;--muted:#858B92;
+--accent:#2EC4B6;--ok:#4ADE80;--warn:#F29E4C;--bad:#FF5D5D;--okS:rgba(74,222,128,.10);--warnS:rgba(242,158,76,.12);
+--badS:rgba(255,93,93,.12);--mono:'JetBrains Mono','Nanum Gothic Coding',Consolas,monospace;color-scheme:dark}
+*{box-sizing:border-box}html,body{margin:0}
+body{position:relative;min-height:100vh;background:var(--bg);color:var(--text);overflow-x:hidden;
+font:16px/1.7 Pretendard,'Apple SD Gothic Neo','Malgun Gothic',system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere;padding:40px 22px 56px}
+body::before{content:'';position:fixed;inset:0;z-index:-2;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),
+linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:64px 64px;animation:grid 30s linear infinite}
+body::after{content:'';position:fixed;z-index:-1;width:900px;height:900px;left:-320px;top:-420px;border-radius:50%;background:var(--accent);
+opacity:.14;filter:blur(120px);animation:drift 18s ease-in-out infinite alternate}
+@keyframes grid{to{background-position:64px 64px}}@keyframes drift{to{transform:translate(260px,200px)}}
+@keyframes up{from{opacity:0;transform:translateY(22px);filter:blur(5px)}to{opacity:1;transform:none;filter:none}}
+@keyframes fill{from{width:0}to{width:var(--w)}}@keyframes line{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 var(--c)}100%{box-shadow:0 0 0 18px transparent}}
+.wrap{max-width:820px;margin:0 auto}
+.wrap>*{animation:up .7s cubic-bezier(.2,.8,.2,1) both}
+.wrap>*:nth-child(2){animation-delay:.1s}.wrap>*:nth-child(3){animation-delay:.22s}.wrap>*:nth-child(4){animation-delay:.34s}
+.wrap>*:nth-child(5){animation-delay:.46s}.wrap>*:nth-child(6){animation-delay:.58s}.wrap>*:nth-child(n+7){animation-delay:.7s}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:28px;color:var(--muted);font:13px var(--mono)}
+.logo{display:flex;align-items:center;gap:10px;color:var(--text);font:800 18px Pretendard,'Malgun Gothic',sans-serif}
+.logo i{width:24px;height:24px;border-radius:7px;background:linear-gradient(135deg,var(--accent),#3B6BFF);box-shadow:0 0 18px rgba(46,196,182,.5)}
+.hero{position:relative;padding:34px 34px 30px;border:1px solid var(--line);border-radius:18px;background:var(--panel);overflow:hidden}
+.hero::after{content:'';position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);
+animation:scan 4s ease-in-out infinite}
+@keyframes scan{0%{top:0;opacity:0}10%{opacity:.7}90%{opacity:.7}100%{top:100%;opacity:0}}
+.kicker{margin:0 0 14px;color:var(--muted);font:600 13px var(--mono);letter-spacing:1.5px}
+h1{margin:0 0 18px;font-size:40px;line-height:1.2;font-weight:800;letter-spacing:-1px}
+.hero.warn h1{color:var(--text)}.hero.bad h1{color:var(--text)}
+.badge{--c:rgba(242,158,76,.45);display:inline-block;padding:7px 18px;border-radius:999px;font-size:19px;font-weight:800;animation:pulse 2s ease-out 3}
+.badge.warn{color:var(--warn);background:var(--warnS);border:1px solid rgba(242,158,76,.5)}
+.badge.bad{--c:rgba(255,93,93,.45);color:var(--bad);background:var(--badS);border:1px solid rgba(255,93,93,.5)}
+.desc{margin:16px 0 0;color:var(--sub);font-size:18px}
+.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;margin:16px 0 0;border:1px solid var(--line);
+border-radius:16px;overflow:hidden;background:var(--line)}
+.meta div{padding:14px 18px;background:#121417}.meta dt{font:600 11px var(--mono);letter-spacing:1px;color:var(--muted)}
+.meta dd{margin:4px 0 0;font:600 15px/1.4 var(--mono)}
+h2{position:relative;margin:38px 0 14px;padding-bottom:14px;font-size:26px;font-weight:800;letter-spacing:-.4px}
+h2::before{content:'';position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--line)}
+h2::after{content:'';position:absolute;left:0;bottom:0;width:150px;height:2px;background:var(--accent);transform-origin:left;animation:line 1s .6s both}
+h2 .kick{display:block;margin-bottom:4px;color:var(--accent);font:700 12px var(--mono);letter-spacing:2px}
+h2 .muted{font-size:14px;font-weight:400;margin-left:8px}
+.card{position:relative;margin:14px 0 0;padding:22px 24px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.card-h{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+h3{margin:0;font-size:19px;font-weight:800}.muted{color:var(--muted);font-size:13px}
+.risk{text-align:right;white-space:nowrap}.risk .muted{font:600 11px var(--mono);letter-spacing:1px}
+.risk b{display:block;font-size:34px;line-height:1.1;font-weight:800;letter-spacing:-1px}.risk b.big{font-size:52px;letter-spacing:-2px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.meter,.gauge{position:relative;height:8px;margin:14px 0 4px;border-radius:99px;background:var(--panel2);overflow:hidden}
+.gauge{height:14px;overflow:visible}
+.meter i,.gauge i{display:block;height:100%;width:var(--w);border-radius:99px;animation:fill 1.4s .5s cubic-bezier(.2,.8,.2,1) both}
+i.ok{background:var(--ok);box-shadow:0 0 14px rgba(74,222,128,.5)}i.warn{background:var(--warn);box-shadow:0 0 14px rgba(242,158,76,.5)}
+i.bad{background:var(--bad);box-shadow:0 0 14px rgba(255,93,93,.5)}
+.gauge s{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--sub);text-decoration:none}
+.scale{display:flex;justify-content:space-between;color:var(--muted);font:12px var(--mono);margin-top:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
+.chip{padding:3px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);font:13px/1.6 var(--mono);color:var(--sub)}
+.flag{display:inline-block;margin:12px 6px 0 0;padding:3px 12px;border-radius:99px;font-size:13px;font-weight:700}
+.flag.bad{background:var(--badS);border:1px solid rgba(255,93,93,.4)}.flag.warn{background:var(--warnS);border:1px solid rgba(242,158,76,.4)}
+.sub{margin:16px 0 0;padding:16px 18px;border-radius:12px;background:rgba(11,12,14,.6);border:1px solid var(--line)}
+.sub-h{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font:600 12px var(--mono);letter-spacing:.5px;color:var(--muted)}
+.sub-h b{font:800 24px Pretendard,'Malgun Gothic',sans-serif}.sub p{margin:10px 0 0;color:var(--sub)}
+.quote{padding-left:14px;border-left:3px solid var(--bad);color:var(--text)!important}
+code{font:12px var(--mono);color:var(--sub)}
+pre{margin:10px 0 0;padding:16px 18px;border-radius:10px;background:var(--bg);border:1px solid var(--line);white-space:pre-wrap;
+font:15px/1.8 var(--mono);color:var(--text)}
+mark{background:rgba(255,93,93,.18);color:var(--bad);border-radius:4px;padding:0 4px;font-weight:700;box-shadow:0 0 0 1px rgba(255,93,93,.45)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:10px 0 0;font-size:14px}.kv dt{color:var(--muted)}.kv dd{margin:0}
+.notes{margin:0 0 6px;padding-left:20px;color:var(--sub);font:14px/1.8 var(--mono)}
+.errline{color:var(--bad)}
+.info p{margin:10px 0 0;color:var(--sub)}
+.foot{margin-top:32px;text-align:center;color:var(--muted);font:12px var(--mono)}
+@media (max-width:600px){h1{font-size:30px}.risk b.big{font-size:38px}.hero{padding:26px 22px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+"""
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Linkud 거절 기록</title>'
-            f'<style>{css}</style></head><body><main class="term"><div class="bar"><span><b>▲ linkud</b> gateway</span>'
-            f'<span>{e(host)}</span></div><div class="body">{inner}</div></main></body></html>')
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>GateKeep 거절 기록</title>'
+            f'<style>{css}</style></head><body><main class="wrap">'
+            f'<div class="top"><span class="logo"><i></i>GateKeep</span><span>{e(host)}</span></div>'
+            f'{hero}{body}<p class="foot">이 페이지는 이 거절 한 건만 보여 주며 24시간 뒤 만료됩니다.</p></main></body></html>')
 
 
 STATIC_FILES = {"/favicon.ico": ("favicon.ico", "image/x-icon"), "/icon.png": ("icon.png", "image/png"),
