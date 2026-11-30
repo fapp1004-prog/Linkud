@@ -33,10 +33,10 @@ claude.ai / Claude Code ──HTTPS──▶ Caddy ─┬─ 게이트웨이 도
 ## 처음 설치
 
 1. EC2 (서울, Ubuntu 24.04, t3.micro, 크레딧 사양 표준). 보안 그룹: SSH는 내 IP만, 80·443 전체
-2. DuckDNS: 게이트웨이용(`linkud`)과 관리자용(`linkud-admin`) 서브도메인을 같은 IP로
+2. DuckDNS: 게이트웨이용(`linkud`)과 관리자용(`linkudadmin`, 하이픈 이름은 DuckDNS에서 실패) 서브도메인을 같은 IP로
 3. PC에서 묶음을 만들어 올림
    ```powershell
-   $files = "gateway","checkers","testservers","servers.yaml","policy.yaml","requirements.txt","deploy/ec2_quick","frontend/dist"
+   $files = "gateway","checkers","testservers","bridges","servers.yaml","policy.yaml","requirements.txt","deploy/ec2_quick","frontend/dist"
    tar --exclude=__pycache__ --exclude=*.db --exclude=tests -czf deploy\linkud_deploy.tgz @files
    scp -i $pem deploy\linkud_deploy.tgz ubuntu@${ip}:~
    ```
